@@ -1,0 +1,44 @@
+# env
+.env
+.env.local
+!.env.example
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# node
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# storage
+storage/uploads/*
+storage/cache/*
+!storage/uploads/.gitkeep
+!storage/cache/.gitkeep
+
+# logs / data
+logs/
+*.log
+*.sqlite3
+
+# editor
+.idea/
+.vscode/
+.DS_Store
+
+# scratch
+.tmp/
+
+# local-only learning manual
+docs/learn/

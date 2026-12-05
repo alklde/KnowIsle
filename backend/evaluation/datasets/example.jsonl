@@ -1,0 +1,6 @@
+# 示例评测集。复制后把 expected_documents 换成真实 document id
+# 获取方式：GET /api/v1/documents 返回 id，或 GET /api/v1/workspaces/{id}/documents
+{"id": "refund-window", "question": "退款申请期限是多久？", "expected_documents": ["<document-id>"], "expected_keywords": ["七天"], "reference_answer": "购买后七天内可申请退款，逾期不受理。"}
+{"id": "invoice-entry", "question": "发票在哪里申请？", "expected_documents": ["<document-id>"], "expected_keywords": ["订单页"], "reference_answer": "在订单页申请发票。"}
+{"id": "refund-after-window", "question": "超过七天还能退款吗？", "expected_documents": ["<document-id>"], "expected_keywords": ["逾期", "不受理"]}
+{"id": "unrelated-salary", "question": "员工年假有多少天？", "should_refuse": true, "notes": "语料里没有年假制度，期望模型明确说无法确定。"}
