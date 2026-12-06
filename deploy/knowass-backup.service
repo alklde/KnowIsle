@@ -1,0 +1,9 @@
+[Unit]
+Description=KnowAss backup (Postgres + Qdrant)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/knowass
+ExecStart=/opt/knowass/deploy/backup.sh

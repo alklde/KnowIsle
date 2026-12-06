@@ -26,6 +26,7 @@ class User(Base, UUIDMixin, TimestampMixin):
     email: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(32), default="member", nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -39,6 +40,8 @@ class ApiKey(Base, UUIDMixin, TimestampMixin):
     name: Mapped[str] = mapped_column(String(128), default="default", nullable=False)
     key_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
     prefix: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    scopes: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -89,6 +92,12 @@ class Workspace(Base, UUIDMixin, TimestampMixin):
     embed_key_hash: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     embed_key_hint: Mapped[str] = mapped_column(String(16), default="", nullable=False)
 
+    # Data governance: per-workspace quotas and retention. A zero retention
+    # value means "keep forever".
+    max_documents: Mapped[int] = mapped_column(Integer, default=1000, nullable=False)
+    max_storage_mb: Mapped[int] = mapped_column(Integer, default=10240, nullable=False)
+    retention_days: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
     owner: Mapped[User] = relationship(back_populates="workspaces")
     members: Mapped[list[WorkspaceMember]] = relationship(
         back_populates="workspace", cascade="all, delete-orphan"
@@ -126,6 +135,11 @@ class Document(Base, UUIDMixin, TimestampMixin):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     doc_metadata: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     storage_path: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    source_config: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    sync_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    sync_interval_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     uploaded_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
 
     workspace_links: Mapped[list[WorkspaceDocument]] = relationship(
@@ -180,6 +194,7 @@ class Message(Base, UUIDMixin, TimestampMixin):
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     citations: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     attachments: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    images: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -210,6 +225,25 @@ class Job(Base, UUIDMixin, TimestampMixin):
     payload: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     result: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dedupe_key: Mapped[str | None] = mapped_column(
+        String(160), unique=True, index=True, nullable=True
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ChatUpload(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "chat_uploads"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    filename: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    mime: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    storage_path: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class AgentRun(Base, UUIDMixin, TimestampMixin):

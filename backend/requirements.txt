@@ -25,7 +25,10 @@ youtube-transcript-api==1.2.6
 markdown==3.11.4
 aiofiles==25.1.0
 orjson==3.12.0
-tenacity==9.1.4
+tenacity
+prometheus-client
+Pillow
+feedparser==6.0.11
 mcp==1.30.0
 pytesseract==0.3.13
 faster-whisper==1.2.1

@@ -6,10 +6,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.metrics import LLM_TOKENS, RAG_HITS
 from app.core.tokens import count_tokens, truncate_tokens
 from app.db.models import Document, Message, Thread, Workspace
 from app.parsers.loader import parse_file
@@ -21,6 +24,7 @@ from app.prompts.rag import (
 from app.providers.base import ChatMessage, SearchHit
 from app.providers.registry import build_llm
 from app.schemas.schemas import ChatRequest, Citation
+from app.services.chat_images import load_images_for_llm
 from app.services.retrieval import retrieve
 
 logger = get_logger(__name__)
@@ -144,6 +148,7 @@ def build_messages(
     question: str,
     system_prompt: str | None = None,
     memory: str = "",
+    images: list[dict] | None = None,
 ) -> list[ChatMessage]:
     base_prompt = system_prompt or workspace.system_prompt or DEFAULT_SYSTEM_PROMPT
     instructions = QUERY_INSTRUCTIONS if mode == "query" else CHAT_INSTRUCTIONS
@@ -160,7 +165,15 @@ def build_messages(
             )
         )
     messages.extend(history)
-    messages.append(ChatMessage(role="user", content=question))
+    if images:
+        blocks: list[dict[str, Any]] = [{"type": "text", "text": question}]
+        for image in images:
+            blocks.append(
+                {"type": "image_url", "image_url": {"url": image["data_url"]}}
+            )
+        messages.append(ChatMessage(role="user", content=blocks))
+    else:
+        messages.append(ChatMessage(role="user", content=question))
     return messages
 
 
@@ -182,6 +195,12 @@ async def stream_chat(
         if request.mode in {"query", "chat", "agent", "multi"}
         else workspace.chat_mode
     )
+    if request.images and mode not in {"query", "chat"}:
+        yield _sse("error", {"detail": "图片仅支持 query/chat 模式"})
+        return
+    if request.images and not settings.llm_vision_enabled:
+        yield _sse("error", {"detail": "视觉对话未启用，请设置 LLM_VISION_ENABLED=true"})
+        return
     if mode == "multi":
         from app.services.multi_agent_service import stream_multi_agent
 
@@ -232,7 +251,17 @@ async def stream_chat(
             citation["source_id"] = offset + citation["source_id"]
         citations.extend(attachment_citations)
 
-    if mode == "query" and not context:
+    images: list[dict] = []
+    if request.images:
+        try:
+            images = await load_images_for_llm(
+                db, image_ids=request.images, user_id=user_id
+            )
+        except HTTPException as exc:
+            yield _sse("error", {"detail": str(exc.detail)})
+            return
+
+    if mode == "query" and not context and not images:
         answer = "根据现有资料无法确定。请先将相关文档加入当前工作区并完成嵌入，或在对话中附加文档。"
         yield _sse(
             "meta",
@@ -267,6 +296,7 @@ async def stream_chat(
         question=request.message,
         system_prompt=request.system_prompt,
         memory=memory_context,
+        images=images,
     )
 
     yield _sse(
@@ -305,9 +335,12 @@ async def stream_chat(
         answer = f"模型调用失败：{error}"
 
     if not prompt_tokens:
-        prompt_tokens = count_tokens("\n".join(m.content for m in messages))
+        prompt_tokens = count_tokens("\n".join(m.text() for m in messages))
     if not completion_tokens:
         completion_tokens = count_tokens(answer)
+    LLM_TOKENS.labels(direction="prompt").inc(prompt_tokens)
+    LLM_TOKENS.labels(direction="completion").inc(completion_tokens)
+    RAG_HITS.observe(len(citations))
 
     latency_ms = int((time.perf_counter() - started) * 1000)
     message = await _persist_turn(
@@ -323,6 +356,10 @@ async def stream_chat(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         latency_ms=latency_ms,
+        image_meta=[
+            {key: value for key, value in image.items() if key != "data_url"}
+            for image in images
+        ],
     )
     yield _sse("citations", citations)
     yield _sse(
@@ -358,6 +395,7 @@ async def _persist_turn(
     prompt_tokens: int,
     completion_tokens: int,
     latency_ms: int,
+    image_meta: list[dict] | None = None,
 ) -> Message:
     user_message = Message(
         thread_id=thread.id,
@@ -365,6 +403,7 @@ async def _persist_turn(
         content=request.message,
         mode=mode,
         attachments=request.attachments,
+        images=image_meta or [],
     )
     db.add(user_message)
     assistant = Message(

@@ -42,3 +42,10 @@ logs/
 
 # local-only learning manual
 docs/learn/
+
+deploy/metrics_token
+
+backups/
+
+frontend/.npm-cache/
+.tmp-*

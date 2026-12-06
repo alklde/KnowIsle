@@ -60,6 +60,9 @@ export interface Workspace {
   agent_review_enabled: boolean;
   memory_enabled: boolean;
   memory_top_n: number;
+  max_documents: number;
+  max_storage_mb: number;
+  retention_days: number;
   owner_id: string;
   created_at: string;
 }
@@ -139,6 +142,12 @@ export interface Document {
   status: string;
   error?: string | null;
   doc_metadata: Record<string, unknown>;
+  source_uri?: string | null;
+  source_config?: Record<string, unknown>;
+  sync_enabled?: boolean;
+  sync_interval_minutes?: number;
+  next_sync_at?: string | null;
+  last_synced_at?: string | null;
   uploaded_by: string;
   created_at: string;
 }
@@ -174,10 +183,38 @@ export interface Message {
   model?: string | null;
   citations: Citation[];
   attachments: string[];
+  images: ChatImage[];
   prompt_tokens: number;
   completion_tokens: number;
   latency_ms: number;
   created_at: string;
+}
+
+export interface ChatImage {
+  id: string;
+  filename: string;
+  mime: string;
+  size_bytes: number;
+  url: string;
+}
+
+export interface SyncConfig {
+  document_id: string;
+  enabled: boolean;
+  interval_minutes: number;
+  next_sync_at?: string | null;
+  last_synced_at?: string | null;
+}
+
+export interface WorkspaceUsage {
+  workspace_id: string;
+  document_count: number;
+  storage_bytes: number;
+  chunk_count: number;
+  member_count: number;
+  max_documents: number;
+  max_storage_mb: number;
+  retention_days: number;
 }
 
 export interface Thread {

@@ -76,7 +76,25 @@ def convert_messages(
             append("model", parts)
             continue
         if isinstance(content, list):
-            append("user", [part for part in content if isinstance(part, dict)])
+            parts: list[dict[str, Any]] = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "image_url":
+                    image_url = part.get("image_url")
+                    url = image_url.get("url") if isinstance(image_url, dict) else image_url
+                    if isinstance(url, str) and url.startswith("data:"):
+                        header, _, data = url.partition(",")
+                        mime_type = header[5:].split(";", 1)[0] or "image/png"
+                        if data:
+                            parts.append(
+                                {"inlineData": {"mimeType": mime_type, "data": data}}
+                            )
+                elif part.get("type") == "text":
+                    parts.append({"text": str(part.get("text") or "")})
+                else:
+                    parts.append(part)
+            append("user", parts)
         else:
             append("user", [{"text": "" if content is None else str(content)}])
 

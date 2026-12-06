@@ -98,7 +98,7 @@ async def queue_embedding(
         try:
             from app.workers.queue import enqueue_ingest
 
-            await enqueue_ingest(workspace.id, document.id)
+            await enqueue_ingest(workspace.id, document.id, document.content_hash)
         except Exception as exc:  # noqa: BLE001
             logger.warning("failed to enqueue ingestion, running inline: %s", exc)
             await embed_document(db, workspace=workspace, document=document)

@@ -121,17 +121,18 @@ alembic revision --autogenerate -m "add xxx"
 alembic upgrade head
 ```
 
-首次启动 API 会自动执行迁移与管理员初始化（可通过 `AUTO_MIGRATE=true` 控制）。
+开发环境首次启动 API 会自动执行迁移与管理员初始化（`AUTO_MIGRATE=true`）。生产环境必须设为 `false`，并在发布流程中单独执行 `alembic upgrade head`。
 
 ## 5. 备份
 
-- PostgreSQL：`pg_dump`
-- Qdrant：快照 API `POST /collections/{name}/snapshots` 或持久化卷备份
-- 文件：`storage/` 卷备份
+Postgres 与 Qdrant 必须成对备份，否则文档行与向量会不一致。仓库提供脚本：
 
 ```bash
-docker compose exec postgres pg_dump -U knowass knowass > backup.sql
+deploy/backup.sh
+deploy/restore.sh backups/<timestamp>
 ```
+
+脚本会 `pg_dump` 全库、为每个 Qdrant collection 创建并下载 snapshot，并输出 `manifest.txt` 与 `SHA256SUMS`。生产建议用 `deploy/knowass-backup.timer` 每日执行，并把备份复制到另一台机器或对象存储。详见 [生产运维手册](operations.md)。
 
 ## 6. 升级
 
@@ -151,11 +152,22 @@ docker compose exec postgres pg_dump -U knowass knowass > backup.sql
   - **构建很慢**：在 `.env` 设置 `PIP_INDEX_URL`、`NPM_REGISTRY` 后重新 `docker compose build`
   - **Qdrant 无结果**：确认 collection 名 `ws_<uuid>`、payload 过滤条件
 
-## 8. 生产建议
+## 8. 生产部署
 
-- 关闭 Swagger 公网暴露，置于内网或加鉴权
-- 使用反向代理 + TLS
-- 数据库与 Qdrant 不暴露公网端口
-- 设置上传大小与并发限制
-- 定期轮换 JWT_SECRET 与 API Key
-- Provider 密钥加密存储，避免写入日志
+使用 `docker-compose.prod.yml` 叠加基础编排：Caddy 自动 HTTPS、关闭 API/数据库直连端口、Redis 限流、Prometheus + Grafana。
+
+```bash
+cp .env.production.example .env
+cp deploy/metrics_token.example deploy/metrics_token
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+上线前必须：
+
+- 生成独立的 `JWT_SECRET` 与 `ENCRYPTION_KEY`，设置 `ALLOW_REGISTRATION=false`。
+- `TRUSTED_HOSTS` 填真实域名，`CORS_ORIGINS` 只含 HTTPS 前端。
+- `AUTO_MIGRATE=false`，发布流程里单独迁移。
+- 只暴露 80/443；数据库、Redis、Qdrant、API 不映射公网。
+- 首次创建管理员后删除 `ADMIN_PASSWORD`，通过管理员重置接口轮换。
+
+多副本、密钥轮换、告警、备份恢复与故障排查见 [生产运维手册](operations.md)。

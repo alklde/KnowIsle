@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,9 +14,12 @@ from app.db.session import get_db
 from app.schemas.schemas import (
     DocumentOut,
     EmbedRequest,
+    SyncConfigIn,
+    SyncConfigOut,
     WorkspaceDocumentOut,
 )
 from app.services.audit import record_audit
+from app.services.governance import assert_capacity
 from app.services.ingestion import (
     delete_document,
     queue_embedding,
@@ -119,6 +124,73 @@ async def remove_document(
     await delete_document(db, document)
 
 
+def _sync_out(document: Document) -> SyncConfigOut:
+    return SyncConfigOut(
+        document_id=document.id,
+        enabled=document.sync_enabled,
+        interval_minutes=document.sync_interval_minutes,
+        next_sync_at=document.next_sync_at,
+        last_synced_at=document.last_synced_at,
+    )
+
+
+@router.patch("/documents/{document_id}/sync", response_model=SyncConfigOut)
+async def configure_sync(
+    document_id: str,
+    payload: SyncConfigIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> SyncConfigOut:
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    if document is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
+    if document.uploaded_by != user.id and user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "no access to document")
+    config = document.source_config or {}
+    if payload.enabled and not (config.get("source_type") and config.get("url")):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "only collected documents with a source URL can be scheduled",
+        )
+    document.sync_enabled = payload.enabled
+    document.sync_interval_minutes = payload.interval_minutes
+    document.next_sync_at = (
+        datetime.now(UTC) + timedelta(minutes=payload.interval_minutes)
+        if payload.enabled
+        else None
+    )
+    await db.commit()
+    await db.refresh(document)
+    await record_audit(
+        db,
+        user_id=user.id,
+        action="document.sync.configure",
+        target=document.id,
+        detail=payload.model_dump(),
+    )
+    return _sync_out(document)
+
+
+@router.post("/documents/{document_id}/sync/run", status_code=status.HTTP_202_ACCEPTED)
+async def run_sync_now(
+    document_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    if document is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
+    if document.uploaded_by != user.id and user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "no access to document")
+    if not document.sync_enabled:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "scheduled sync is disabled")
+    document.next_sync_at = datetime.now(UTC)
+    await db.commit()
+    return {"ok": True, "queued": True}
+
+
 @router.post(
     "/workspaces/{workspace_id}/documents",
     response_model=WorkspaceDocumentOut,
@@ -136,6 +208,23 @@ async def embed_document(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
     if document.uploaded_by != user.id and user.role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "no access to document")
+
+    existing = await db.execute(
+        select(WorkspaceDocument).where(
+            WorkspaceDocument.workspace_id == workspace.id,
+            WorkspaceDocument.document_id == document.id,
+        )
+    )
+    already_linked = existing.scalar_one_or_none() is not None
+    try:
+        await assert_capacity(
+            db,
+            workspace,
+            extra_documents=0 if already_linked else 1,
+            extra_bytes=0 if already_linked else document.size_bytes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
     link = await queue_embedding(
         db, workspace=workspace, document=document, async_mode=payload.async_mode

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import secrets
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.crypto import generate_api_key
 from app.core.deps import get_current_user
 from app.core.security import (
@@ -22,6 +24,7 @@ from app.schemas.schemas import (
     ApiKeyCreated,
     ApiKeyOut,
     LoginIn,
+    PasswordChangeIn,
     RefreshIn,
     RegisterIn,
     TokenOut,
@@ -33,9 +36,10 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 async def _token_pair(user: User) -> TokenOut:
+    version = int(user.token_version or 0)
     return TokenOut(
-        access_token=create_access_token(user.id),
-        refresh_token=create_refresh_token(user.id),
+        access_token=create_access_token(user.id, version),
+        refresh_token=create_refresh_token(user.id, version),
     )
 
 
@@ -50,6 +54,16 @@ async def register(
         raise HTTPException(status.HTTP_409_CONFLICT, "username already exists")
 
     count = await db.scalar(select(func.count()).select_from(User))
+    if count and not settings.allow_registration:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "registration is closed; ask an administrator to create your account",
+        )
+    if count and settings.registration_invite_code:
+        if not payload.invite_code or not secrets.compare_digest(
+            payload.invite_code, settings.registration_invite_code
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "invalid invite code")
     role = "admin" if not count else "member"
     user = User(
         username=payload.username,
@@ -104,12 +118,36 @@ async def refresh(payload: RefreshIn, db: AsyncSession = Depends(get_db)) -> Tok
     user = result.scalar_one_or_none()
     if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "user not found")
+    if int(data.get("ver", 0)) != int(user.token_version or 0):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "token has been revoked")
     return await _token_pair(user)
 
 
 @router.get("/me", response_model=UserOut)
 async def me(user: User = Depends(get_current_user)) -> User:
     return user
+
+
+@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
+async def change_password(
+    payload: PasswordChangeIn,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "current password is incorrect")
+    user.password_hash = hash_password(payload.new_password)
+    # Invalidates every outstanding access/refresh token for this account.
+    user.token_version = int(user.token_version or 0) + 1
+    await db.commit()
+    await record_audit(
+        db,
+        user_id=user.id,
+        action="auth.password.change",
+        target=user.username,
+        ip=request.client.host if request.client else "",
+    )
 
 
 @router.get("/api-keys", response_model=list[ApiKeyOut])
@@ -129,11 +167,18 @@ async def create_api_key(
     user: User = Depends(get_current_user),
 ) -> ApiKeyCreated:
     raw, key_hash = generate_api_key()
+    expires_at = (
+        datetime.now(UTC) + timedelta(days=payload.expires_in_days)
+        if payload.expires_in_days
+        else None
+    )
     api_key = ApiKey(
         user_id=user.id,
         name=payload.name,
         key_hash=key_hash,
         prefix=raw[:12],
+        scopes=payload.scopes,
+        expires_at=expires_at,
     )
     db.add(api_key)
     await db.commit()
@@ -143,6 +188,8 @@ async def create_api_key(
         id=api_key.id,
         name=api_key.name,
         prefix=api_key.prefix,
+        scopes=api_key.scopes,
+        expires_at=api_key.expires_at,
         last_used_at=api_key.last_used_at,
         created_at=api_key.created_at,
         key=raw,

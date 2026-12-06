@@ -37,6 +37,59 @@ function formatSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function SyncControl({ document }: { document: Document }) {
+  const queryClient = useQueryClient();
+  const [interval, setIntervalMinutes] = useState(
+    document.sync_interval_minutes ?? 1440,
+  );
+  const configure = useMutation({
+    mutationFn: (enabled: boolean) =>
+      api.configureSync(document.id, enabled, interval),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["documents"] });
+    },
+  });
+  const runNow = useMutation({
+    mutationFn: () => api.runSyncNow(document.id),
+  });
+  return (
+    <div className="flex items-center gap-2 text-[11px] text-ink-500">
+      <label className="flex items-center gap-1">
+        <input
+          type="checkbox"
+          checked={Boolean(document.sync_enabled)}
+          disabled={configure.isPending}
+          onChange={(e) => configure.mutate(e.target.checked)}
+        />
+        定时同步
+      </label>
+      <select
+        className="rounded border border-ink-200 bg-white px-1 py-0.5"
+        value={interval}
+        onChange={(e) => setIntervalMinutes(Number(e.target.value))}
+      >
+        <option value={60}>每小时</option>
+        <option value={360}>每 6 小时</option>
+        <option value={1440}>每天</option>
+        <option value={10080}>每周</option>
+      </select>
+      {document.sync_enabled && (
+        <button
+          type="button"
+          className="underline"
+          disabled={runNow.isPending}
+          onClick={() => runNow.mutate()}
+        >
+          立即同步
+        </button>
+      )}
+      {document.next_sync_at && (
+        <span>下次 {new Date(document.next_sync_at).toLocaleString()}</span>
+      )}
+    </div>
+  );
+}
+
 export function DocumentsPanel({ workspace }: { workspace: Workspace }) {
   const queryClient = useQueryClient();
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -57,10 +110,15 @@ export function DocumentsPanel({ workspace }: { workspace: Workspace }) {
   });
 
   const myDocs = useQuery({ queryKey: ["documents"], queryFn: api.listDocuments });
+  const usage = useQuery({
+    queryKey: ["workspace-usage", workspace.id],
+    queryFn: () => api.workspaceUsage(workspace.id),
+  });
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["workspace-documents", workspace.id] });
     queryClient.invalidateQueries({ queryKey: ["documents"] });
+    queryClient.invalidateQueries({ queryKey: ["workspace-usage", workspace.id] });
   };
 
   const upload = useMutation({
@@ -130,6 +188,24 @@ export function DocumentsPanel({ workspace }: { workspace: Workspace }) {
             </button>
           </div>
         </div>
+
+        {usage.data && (
+          <div className="mb-4 flex flex-wrap items-center gap-4 rounded-xl border border-ink-200 bg-ink-50 px-4 py-2 text-[11px] text-ink-500">
+            <span>
+              文档 {usage.data.document_count}/{usage.data.max_documents}
+            </span>
+            <span>
+              存储 {formatSize(usage.data.storage_bytes)}/
+              {usage.data.max_storage_mb >= 1024
+                ? `${Math.round(usage.data.max_storage_mb / 1024)} GB`
+                : `${usage.data.max_storage_mb} MB`}
+            </span>
+            <span>{usage.data.chunk_count} 片段</span>
+            {usage.data.document_count >= usage.data.max_documents && (
+              <span className="text-amber-600">已达到文档配额</span>
+            )}
+          </div>
+        )}
 
         {collectorOpen && <CollectorPanel workspace={workspace} onDone={invalidate} />}
 
@@ -217,6 +293,7 @@ export function DocumentsPanel({ workspace }: { workspace: Workspace }) {
                       <span>{formatSize(doc.size_bytes)}</span>
                       <span>{new Date(doc.created_at).toLocaleString()}</span>
                     </div>
+                    {doc.source_uri && <SyncControl document={doc} />}
                   </div>
                   {embeddedIds.has(doc.id) ? (
                     <span className="text-xs text-emerald-600">已嵌入</span>

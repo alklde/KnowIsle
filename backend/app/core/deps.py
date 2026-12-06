@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,14 +15,56 @@ from app.db.session import get_db
 bearer = HTTPBearer(auto_error=False)
 
 ROLE_LEVEL = {"member": 1, "admin": 2, "owner": 3}
+API_KEY_SCOPES = {"read", "chat", "documents", "admin"}
 
 
-async def _user_from_api_key(raw_key: str, db: AsyncSession) -> User | None:
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def required_api_scope(path: str) -> str:
+    """Map an API path to the minimum API-key scope.
+
+    Empty scopes on legacy keys mean "all scopes"; admin implies every scope.
+    """
+
+    if "/admin" in path or "/settings" in path:
+        return "admin"
+    if "/chat" in path or "stream-chat" in path:
+        return "chat"
+    if any(part in path for part in ("/documents", "/collectors", "/flows", "/mcp")):
+        return "documents"
+    if "/auth/api-keys" in path:
+        return "admin"
+    return "read"
+
+
+def key_allows(scopes: list[str], required: str) -> bool:
+    if not scopes:
+        return True
+    scope_set = set(scopes)
+    return "admin" in scope_set or required in scope_set
+
+
+async def _user_from_api_key(
+    raw_key: str, db: AsyncSession, path: str = ""
+) -> User | None:
     key_hash = sha256_hex(raw_key)
     result = await db.execute(select(ApiKey).where(ApiKey.key_hash == key_hash))
     api_key = result.scalar_one_or_none()
     if api_key is None:
         return None
+    expires_at = _as_utc(api_key.expires_at)
+    if expires_at is not None and expires_at <= datetime.now(UTC):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "API key expired")
+    required = required_api_scope(path)
+    if not key_allows(list(api_key.scopes or []), required):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"API key is missing the '{required}' scope",
+        )
     api_key.last_used_at = datetime.now(UTC)
     await db.commit()
     result = await db.execute(select(User).where(User.id == api_key.user_id))
@@ -30,13 +72,14 @@ async def _user_from_api_key(raw_key: str, db: AsyncSession) -> User | None:
 
 
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     db: AsyncSession = Depends(get_db),
 ) -> User:
     user: User | None = None
     if x_api_key:
-        user = await _user_from_api_key(x_api_key, db)
+        user = await _user_from_api_key(x_api_key, db, request.url.path)
     elif credentials is not None:
         try:
             payload = decode_token(credentials.credentials, expected_type="access")
@@ -44,6 +87,8 @@ async def get_current_user(
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc)) from exc
         result = await db.execute(select(User).where(User.id == payload.get("sub")))
         user = result.scalar_one_or_none()
+        if user is not None and int(payload.get("ver", 0)) != int(user.token_version or 0):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "token has been revoked")
 
     if user is None or not user.is_active:
         raise HTTPException(

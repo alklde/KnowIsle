@@ -58,6 +58,37 @@ async def health(db: AsyncSession = Depends(get_db)) -> HealthOut:
     return HealthOut(status=status_value, version=VERSION, components=components)
 
 
+@router.get("/health/live")
+async def liveness() -> dict:
+    return {"status": "ok"}
+
+
+@router.get("/health/ready")
+async def readiness(db: AsyncSession = Depends(get_db)) -> dict:
+    errors: dict[str, str] = {}
+    try:
+        await db.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001
+        errors["database"] = str(exc)
+    try:
+        import redis.asyncio as redis
+
+        client = redis.from_url(settings.redis_url)
+        await client.ping()
+        await client.aclose()
+    except Exception as exc:  # noqa: BLE001
+        errors["redis"] = str(exc)
+    try:
+        async with httpx.AsyncClient(timeout=3) as client:
+            resp = await client.get(f"{settings.qdrant_url.rstrip('/')}/collections")
+            resp.raise_for_status()
+    except Exception as exc:  # noqa: BLE001
+        errors["qdrant"] = str(exc)
+    if errors:
+        return {"status": "not_ready", "errors": errors}
+    return {"status": "ready"}
+
+
 @router.get("/version")
 async def version() -> dict:
     return {"name": settings.app_name, "version": VERSION, "env": settings.app_env}

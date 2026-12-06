@@ -1,0 +1,59 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "HTTP request rate",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [{"expr": "sum(rate(knowass_http_requests_total[5m])) by (status)", "legendFormat": "{{status}}"}]
+    },
+    {
+      "type": "timeseries",
+      "title": "HTTP p95 latency",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [{"expr": "histogram_quantile(0.95, sum(rate(knowass_http_request_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p95"}]
+    },
+    {
+      "type": "timeseries",
+      "title": "LLM tokens / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "targets": [{"expr": "sum(rate(knowass_llm_tokens_total[5m])) by (direction)", "legendFormat": "{{direction}}"}]
+    },
+    {
+      "type": "stat",
+      "title": "Rate limited (5m)",
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 8},
+      "targets": [{"expr": "sum(increase(knowass_rate_limited_total[5m]))"}]
+    },
+    {
+      "type": "stat",
+      "title": "In-flight requests",
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 8},
+      "targets": [{"expr": "sum(knowass_http_requests_in_progress)"}]
+    },
+    {
+      "type": "timeseries",
+      "title": "Jobs by outcome",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "targets": [{"expr": "sum(rate(knowass_jobs_total[5m])) by (type, status)", "legendFormat": "{{type}} {{status}}"}]
+    },
+    {
+      "type": "timeseries",
+      "title": "Retrieved chunks per query (p50/p95)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "targets": [
+        {"expr": "histogram_quantile(0.5, sum(rate(knowass_rag_hits_bucket[5m])) by (le))", "legendFormat": "p50"},
+        {"expr": "histogram_quantile(0.95, sum(rate(knowass_rag_hits_bucket[5m])) by (le))", "legendFormat": "p95"}
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["knowass"],
+  "templating": {"list": []},
+  "time": {"from": "now-6h", "to": "now"},
+  "title": "KnowAss overview",
+  "uid": "knowass-overview",
+  "version": 1
+}

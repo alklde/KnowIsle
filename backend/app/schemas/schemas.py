@@ -13,8 +13,9 @@ class ORMModel(BaseModel):
 # ---------- Auth ----------
 class RegisterIn(BaseModel):
     username: str = Field(min_length=3, max_length=64)
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
     email: str | None = None
+    invite_code: str | None = None
 
 
 class LoginIn(BaseModel):
@@ -32,6 +33,11 @@ class TokenOut(BaseModel):
     token_type: str = "bearer"
 
 
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class UserOut(ORMModel):
     id: str
     username: str
@@ -43,12 +49,16 @@ class UserOut(ORMModel):
 
 class ApiKeyCreate(BaseModel):
     name: str = "default"
+    scopes: list[Literal["read", "chat", "documents", "admin"]] = Field(default_factory=list)
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
 
 
 class ApiKeyOut(ORMModel):
     id: str
     name: str
     prefix: str
+    scopes: list[str] = []
+    expires_at: datetime | None = None
     last_used_at: datetime | None = None
     created_at: datetime
 
@@ -88,6 +98,9 @@ class WorkspaceUpdate(BaseModel):
     agent_review_enabled: bool | None = None
     memory_enabled: bool | None = None
     memory_top_n: int | None = Field(default=None, ge=1, le=20)
+    max_documents: int | None = Field(default=None, ge=0, le=100000)
+    max_storage_mb: int | None = Field(default=None, ge=0, le=1048576)
+    retention_days: int | None = Field(default=None, ge=0, le=3650)
 
 
 class WorkspaceOut(ORMModel):
@@ -108,6 +121,9 @@ class WorkspaceOut(ORMModel):
     hybrid_dense_weight: float
     hybrid_keyword_weight: float
     rerank_candidates: int
+    max_documents: int
+    max_storage_mb: int
+    retention_days: int
     agent_supervisor_model: str
     agent_worker_model: str
     agent_max_rounds: int
@@ -170,12 +186,18 @@ class DocumentOut(ORMModel):
     title: str
     filename: str
     source_type: str
+    source_uri: str = ""
     mime: str
     content_hash: str
     size_bytes: int
     status: str
     error: str | None = None
     doc_metadata: dict[str, Any] = {}
+    source_config: dict[str, Any] = {}
+    sync_enabled: bool = False
+    sync_interval_minutes: int = 0
+    next_sync_at: datetime | None = None
+    last_synced_at: datetime | None = None
     uploaded_by: str
     created_at: datetime
 
@@ -234,6 +256,7 @@ class MessageOut(ORMModel):
     model: str | None = None
     citations: list[dict[str, Any]] = []
     attachments: list[str] = []
+    images: list[dict[str, Any]] = []
     prompt_tokens: int
     completion_tokens: int
     latency_ms: int
@@ -241,9 +264,10 @@ class MessageOut(ORMModel):
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1)
+    message: str = Field(min_length=1, max_length=8000)
     mode: str = "query"
     attachments: list[str] = Field(default_factory=list)
+    images: list[str] = Field(default_factory=list, max_length=4)
     top_n: int | None = None
     system_prompt: str | None = None
     use_memory: bool = True
@@ -427,6 +451,8 @@ class JobOut(ORMModel):
     payload: dict[str, Any] = {}
     result: dict[str, Any] = {}
     error: str | None = None
+    attempts: int = 0
+    max_attempts: int = 3
     created_at: datetime
     updated_at: datetime
 
@@ -444,6 +470,49 @@ class AuditLogOut(ORMModel):
 class UserAdminUpdate(BaseModel):
     role: str | None = None
     is_active: bool | None = None
+
+
+class AdminUserCreateIn(BaseModel):
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
+    email: str | None = None
+    role: Literal["admin", "member"] = "member"
+
+
+class AdminPasswordResetIn(BaseModel):
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class SyncConfigIn(BaseModel):
+    enabled: bool
+    interval_minutes: int = Field(default=1440, ge=15, le=525600)
+
+
+class SyncConfigOut(BaseModel):
+    document_id: str
+    enabled: bool
+    interval_minutes: int
+    next_sync_at: datetime | None = None
+    last_synced_at: datetime | None = None
+
+
+class UsageOut(BaseModel):
+    workspace_id: str
+    document_count: int
+    storage_bytes: int
+    chunk_count: int
+    member_count: int
+    max_documents: int
+    max_storage_mb: int
+    retention_days: int
+
+
+class ChatUploadOut(BaseModel):
+    id: str
+    filename: str
+    mime: str
+    size_bytes: int
+    url: str
 
 
 class HealthOut(BaseModel):

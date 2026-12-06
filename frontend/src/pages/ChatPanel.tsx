@@ -2,7 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { api, streamChat } from "../lib/api";
-import type { Citation, Document, Message, Thread, Workspace } from "../lib/types";
+import type {
+  ChatImage,
+  Citation,
+  Document,
+  Message,
+  Thread,
+  Workspace,
+} from "../lib/types";
 import { CitationList } from "../components/CitationList";
 import { Spinner } from "../components/Spinner";
 import { EmptyState } from "../components/EmptyState";
@@ -60,12 +67,14 @@ function Bubble({
   content,
   citations,
   model,
+  images = [],
   streaming,
 }: {
   role: string;
   content: string;
   citations?: Citation[];
   model?: string | null;
+  images?: ChatImage[];
   streaming?: boolean;
 }) {
   const isUser = role === "user";
@@ -98,6 +107,25 @@ function Bubble({
               : "border border-ink-200 bg-white text-ink-800",
           )}
         >
+          {images.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {images.map((image) => (
+                <a
+                  key={image.id}
+                  href={image.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="block"
+                >
+                  <img
+                    src={image.url}
+                    alt={image.filename}
+                    className="h-24 w-24 rounded-lg object-cover"
+                  />
+                </a>
+              ))}
+            </div>
+          )}
           {isUser ? (
             content
           ) : content ? (
@@ -140,6 +168,9 @@ export function ChatPanel({
   const [input, setInput] = useState("");
   const [mode, setMode] = useState(workspace.chat_mode || "query");
   const [attachments, setAttachments] = useState<string[]>([]);
+  const [images, setImages] = useState<ChatImage[]>([]);
+  const [pendingImages, setPendingImages] = useState<ChatImage[]>([]);
+  const [uploading, setUploading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [pendingUser, setPendingUser] = useState("");
   const [liveAnswer, setLiveAnswer] = useState("");
@@ -157,6 +188,34 @@ export function ChatPanel({
   const [error, setError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const addImages = async (files: File[]) => {
+    if (mode === "agent" || mode === "multi") {
+      setError("Agent / 多 Agent 模式暂不支持图片，请切换到知识库问答或自由对话");
+      return;
+    }
+    const room = 4 - images.length;
+    if (room <= 0) {
+      setError("每条消息最多 4 张图片");
+      return;
+    }
+    const picked = files.filter((file) => file.type.startsWith("image/")).slice(0, room);
+    if (picked.length === 0) return;
+    setUploading(true);
+    setError("");
+    try {
+      const uploaded: ChatImage[] = [];
+      for (const file of picked) {
+        uploaded.push(await api.uploadChatImage(file));
+      }
+      setImages((prev) => [...prev, ...uploaded]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "图片上传失败");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   useEffect(() => {
     setMode(workspace.chat_mode || "query");
@@ -204,11 +263,16 @@ export function ChatPanel({
     }
     if (!parsed.text) return;
     const question = parsed.text;
+    if (images.length > 0 && (mode === "agent" || mode === "multi")) {
+      setError("Agent / 多 Agent 模式暂不支持图片，请切换模式");
+      return;
+    }
     const effectiveMode = parsed.mode ?? mode;
     setSlashHint("");
     setInput("");
     setError("");
     setPendingUser(question);
+    setPendingImages(images);
     setLiveAnswer("");
     setLiveCitations([]);
     setLiveModel("");
@@ -226,6 +290,7 @@ export function ChatPanel({
           message: question,
           mode: effectiveMode,
           attachments,
+          images: images.map((image) => image.id),
           top_n: workspace.top_n,
           use_memory: useMemory,
         },
@@ -270,6 +335,8 @@ export function ChatPanel({
     } finally {
       setStreaming(false);
       setPendingUser("");
+      setPendingImages([]);
+      setImages([]);
       setLiveAnswer("");
       setLiveCitations([]);
       setToolEvents([]);
@@ -325,9 +392,12 @@ export function ChatPanel({
               content={m.content}
               citations={m.citations}
               model={m.model}
+              images={m.images ?? []}
             />
           ))}
-          {pendingUser && <Bubble role="user" content={pendingUser} />}
+          {pendingUser && (
+            <Bubble role="user" content={pendingUser} images={pendingImages} />
+          )}
           {streaming && (
             <div className="space-y-2">
               <Bubble
@@ -426,7 +496,11 @@ export function ChatPanel({
             <select
               className="input w-auto py-1.5 text-xs"
               value={mode}
-              onChange={(e) => setMode(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setMode(next);
+                if (next === "agent" || next === "multi") setImages([]);
+              }}
             >
               {MODES.map((m) => (
                 <option key={m.value} value={m.value}>
@@ -480,7 +554,55 @@ export function ChatPanel({
             </details>
           </div>
 
+          {(images.length > 0 || uploading) && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {images.map((image) => (
+                <div key={image.id} className="relative">
+                  <img
+                    src={image.url}
+                    alt={image.filename}
+                    className="h-16 w-16 rounded-lg border border-ink-200 object-cover"
+                  />
+                  <button
+                    type="button"
+                    className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-ink-800 text-[11px] text-white"
+                    onClick={() =>
+                      setImages((prev) => prev.filter((item) => item.id !== image.id))
+                    }
+                    aria-label={`移除 ${image.filename}`}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              {uploading && (
+                <div className="flex h-16 w-16 items-center justify-center rounded-lg border border-dashed border-ink-300 text-[11px] text-ink-400">
+                  上传中
+                </div>
+              )}
+            </div>
+          )}
           <div className="flex items-end gap-2">
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                void addImages(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="btn-secondary h-[46px] px-3"
+              title="添加图片（也可直接粘贴）"
+              disabled={streaming || uploading || mode === "agent" || mode === "multi"}
+              onClick={() => fileRef.current?.click()}
+            >
+              图片
+            </button>
             <textarea
               className="input max-h-40 min-h-[46px] resize-y py-2.5"
               rows={1}
@@ -494,6 +616,15 @@ export function ChatPanel({
                 }
               }}
               disabled={streaming}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData.files).filter((file) =>
+                  file.type.startsWith("image/"),
+                );
+                if (files.length > 0) {
+                  e.preventDefault();
+                  void addImages(files);
+                }
+              }}
             />
             {streaming ? (
               <button
@@ -506,7 +637,7 @@ export function ChatPanel({
               <button
                 className="btn-primary h-[46px]"
                 onClick={() => void send()}
-                disabled={!input.trim()}
+                disabled={!input.trim() || uploading}
               >
                 发送
               </button>

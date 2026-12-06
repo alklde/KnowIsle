@@ -4,6 +4,7 @@ import hashlib
 import re
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -12,6 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.collectors.base import CollectedDocument, CollectorError
 from app.collectors.confluence import collect_confluence
 from app.collectors.github import collect_github
+from app.collectors.gitlab import collect_gitlab
+from app.collectors.rss import collect_rss
+from app.collectors.sitemap import collect_sitemap
 from app.collectors.web import collect_web
 from app.collectors.youtube import collect_youtube
 from app.core.config import settings
@@ -166,6 +170,33 @@ COLLECTOR_SPECS: list[dict[str, Any]] = [
             },
         ],
     },
+    {
+        "id": "rss",
+        "label": "RSS / Atom",
+        "description": "抓取订阅源，索引标题、链接与摘要",
+        "fields": [
+            {"key": "max_items", "label": "最多条目", "type": "number", "default": 20},
+        ],
+    },
+    {
+        "id": "sitemap",
+        "label": "Sitemap",
+        "description": "读取 sitemap.xml（含 sitemap index）并抓取页面正文",
+        "fields": [
+            {"key": "max_pages", "label": "最多页面", "type": "number", "default": 10},
+        ],
+    },
+    {
+        "id": "gitlab",
+        "label": "GitLab 仓库",
+        "description": "采集 GitLab 项目的 README 与 Markdown 文档",
+        "fields": [
+            {"key": "token", "label": "Access Token", "type": "string", "secret": True},
+            {"key": "branch", "label": "分支", "type": "string"},
+            {"key": "path", "label": "子目录", "type": "string"},
+            {"key": "base_url", "label": "GitLab 地址", "type": "string", "default": "https://gitlab.com"},
+        ],
+    },
 ]
 
 _COLLECTOR_IDS = {spec["id"] for spec in COLLECTOR_SPECS}
@@ -208,6 +239,30 @@ async def collect(
             allow_private=allow_private,
             validate=validate,
         )
+    if kind == "rss":
+        return await collect_rss(
+            url,
+            max_items=int(options.get("max_items") or settings.rss_max_items),
+            allow_private=allow_private,
+            validate=validate,
+        )
+    if kind == "sitemap":
+        return await collect_sitemap(
+            url,
+            max_pages=int(options.get("max_pages") or settings.collector_max_pages),
+            allow_private=allow_private,
+            validate=validate,
+        )
+    if kind == "gitlab":
+        return await collect_gitlab(
+            url,
+            token=str(options.get("token") or ""),
+            branch=str(options.get("branch") or ""),
+            path=str(options.get("path") or ""),
+            base_url=str(options.get("base_url") or ""),
+            allow_private=allow_private,
+            validate=validate,
+        )
     if kind == "github":
         return await collect_github(
             url,
@@ -225,6 +280,18 @@ async def collect(
     )
 
 
+_SECRET_KEYS = {"token", "api_token", "username", "password", "secret", "access_token"}
+
+
+def public_source_options(options: dict[str, Any] | None) -> dict[str, Any]:
+    """Persist only non-secret options so scheduled sync never stores credentials."""
+    return {
+        key: value
+        for key, value in (options or {}).items()
+        if key.lower() not in _SECRET_KEYS and value not in (None, "")
+    }
+
+
 async def ingest_collected(
     db: AsyncSession,
     *,
@@ -232,6 +299,7 @@ async def ingest_collected(
     collected: CollectedDocument,
     workspace: Workspace | None = None,
     async_mode: bool = True,
+    source_options: dict[str, Any] | None = None,
 ) -> tuple[Document, WorkspaceDocument | None, bool]:
     text = collected.text.strip()
     if not text:
@@ -254,8 +322,14 @@ async def ingest_collected(
         "warnings": collected.warnings,
         **(collected.metadata or {}),
     }
+    sync_config = {
+        "source_type": collected.source_type,
+        "url": collected.source_uri,
+        "options": public_source_options(source_options),
+    }
     if document is not None:
         document.source_uri = collected.source_uri or document.source_uri
+        document.source_config = sync_config
         document.doc_metadata = {
             **(document.doc_metadata or {}),
             **metadata,
@@ -280,6 +354,7 @@ async def ingest_collected(
             storage_path=str(path),
             uploaded_by=user.id,
             doc_metadata=metadata,
+            source_config=sync_config,
         )
         db.add(document)
         await db.flush()
@@ -296,10 +371,50 @@ async def ingest_collected(
     return document, link, deduplicated
 
 
+def _sync_metadata(collected: CollectedDocument) -> dict[str, Any]:
+    return {
+        "collector": collected.source_type,
+        "source_uri": collected.source_uri,
+        "warnings": collected.warnings,
+        **(collected.metadata or {}),
+        "last_collected_at": datetime.now(UTC).isoformat(),
+    }
+
+
+async def refresh_collected(
+    db: AsyncSession,
+    *,
+    document: Document,
+    collected: CollectedDocument,
+    workspace: Workspace,
+    async_mode: bool = True,
+) -> WorkspaceDocument | None:
+    """Replace a synced document's body in place, then re-embed it."""
+    text = collected.text.strip()
+    if not text:
+        raise CollectorError("采集结果为空，保留旧内容")
+    if len(text) > MAX_TEXT_CHARS:
+        text = text[:MAX_TEXT_CHARS]
+    path = Path(document.storage_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    document.title = (collected.title or document.title)[:200]
+    document.source_uri = collected.source_uri or document.source_uri
+    document.content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    document.size_bytes = len(text.encode("utf-8"))
+    document.doc_metadata = {**(document.doc_metadata or {}), **_sync_metadata(collected)}
+    document.last_synced_at = datetime.now(UTC)
+    document.status = "uploaded"
+    return await queue_embedding(
+        db, workspace=workspace, document=document, async_mode=async_mode
+    )
+
+
 __all__ = [
     "CollectedDocument",
     "CollectorError",
     "collect",
     "collector_catalog",
     "ingest_collected",
+    "refresh_collected",
 ]

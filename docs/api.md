@@ -7,12 +7,13 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/auth/register` | 注册（首个用户自动为 admin） |
+| POST | `/auth/register` | 注册（首个用户自动为 admin；默认关闭，可配邀请码） |
 | POST | `/auth/login` | 登录，返回 access/refresh token |
 | POST | `/auth/refresh` | 刷新 access token |
+| POST | `/auth/change-password` | 校验旧密码并修改，递增 token_version 使旧 token 失效 |
 | GET | `/auth/me` | 当前用户 |
 | GET | `/auth/api-keys` | 当前用户的 API Key |
-| POST | `/auth/api-keys` | 创建 API Key（明文仅返回一次） |
+| POST | `/auth/api-keys` | 创建 API Key（明文仅返回一次；支持 scopes 与 expires_in_days） |
 | DELETE | `/auth/api-keys/{id}` | 撤销 API Key |
 
 ```jsonc
@@ -34,6 +35,7 @@
 | GET | `/workspaces/{id}/members` | 成员列表 |
 | POST | `/workspaces/{id}/members` | 添加成员 |
 | DELETE | `/workspaces/{id}/members/{uid}` | 移除成员 |
+| GET | `/workspaces/{id}/usage` | 文档/存储/片段/成员用量与配额 |
 
 ```jsonc
 // POST /workspaces
@@ -48,6 +50,9 @@
   "hybrid_dense_weight": 0.7,     // 混合检索两路权重，0–1
   "hybrid_keyword_weight": 0.3,
   "rerank_candidates": 20,        // 重排前候选数，1–100
+  "max_documents": 1000,         // 0 表示不限制
+  "max_storage_mb": 10240,
+  "retention_days": 0,           // >0 时按天清理该工作区文档
   "agent_max_rounds": 4,          // 1–8
   "agent_max_steps": 4,           // 1–8
   "agent_web_enabled": true,      // false 时 delegate_web 直接返回错误
@@ -67,6 +72,8 @@
 | GET | `/workspaces/{id}/documents` | 工作区已嵌入文档 |
 | DELETE | `/workspaces/{id}/documents/{doc_id}` | 从工作区移除嵌入 |
 | GET | `/workspaces/{id}/documents/{doc_id}/status` | 嵌入状态 |
+| PATCH | `/documents/{id}/sync` | 配置定时同步（仅采集类文档，interval ≥ 15 分钟） |
+| POST | `/documents/{id}/sync/run` | 标记立即同步，由 Worker 领取 |
 
 ```jsonc
 // POST /workspaces/{id}/documents
@@ -91,6 +98,7 @@
   "message": "报销流程是什么？",
   "mode": "query",          // query | chat | agent | multi
   "attachments": ["doc-uuid"], // 可选，线程级 Attach
+  "images": ["upload-uuid"],    // 可选，最多 4 张，仅 query/chat；需 LLM_VISION_ENABLED
   "top_n": 5,
   "use_memory": true           // 是否检索长期记忆并注入（默认 true）
 }
@@ -103,8 +111,18 @@
 // event: token      data: {"delta": "根据"}
 // event: citations  data: [{"source_id":1,"document_id":"...","title":"...","page":3}]
 // event: done       data: {"message_id":"...","usage":{...}}
+// event: error      data: {"detail":"..."}  // 图片模式不支持、Provider 失败等
 // 限流：聊天 60 次/分钟、上传 20 次/分钟（默认，可配）；超限返回 429 + Retry-After
 ```
+
+## 图片上传
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/chat/uploads` | multipart 上传图片，返回签名 URL 与元数据（需开启视觉） |
+| GET | `/chat/uploads/{id}?exp=&sig=` | 签名访问；供前端展示，不暴露存储路径 |
+
+图片只在 `query` / `chat` 模式进入模型；`agent` / `multi` 会直接拒绝。Provider 层会把 OpenAI 风格的 `image_url` 转成 Anthropic `image` 或 Gemini `inlineData`。
 
 ## 设置
 
@@ -161,9 +179,9 @@
 ```jsonc
 // POST /collectors/preview
 {
-  "source_type": "web",          // web | youtube | github | confluence
+  "source_type": "web",          // web | rss | sitemap | youtube | github | gitlab | confluence
   "url": "https://example.com/docs",
-  "options": {"crawl": false}
+  "options": {"crawl": false}     // rss: {}；sitemap: {}；gitlab: {"branch":"main","path":"docs","token":""}
 }
 // 200
 {"title": "...", "text": "正文（最多 12000 字）", "truncated": false,
@@ -241,16 +259,22 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/admin/users` | 用户列表 |
+| POST | `/admin/users` | 管理员创建用户（注册关闭时使用） |
 | PATCH | `/admin/users/{id}` | 修改角色/状态 |
+| POST | `/admin/users/{id}/password` | 重置密码并递增 token_version |
 | GET | `/admin/audit` | 审计日志 |
+| GET | `/admin/audit/export` | 导出审计 CSV（最多 50000 条） |
 | GET | `/admin/jobs` | 后台任务 |
 
 ## 系统
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | 服务与依赖健康检查 |
+| GET | `/health` | 服务与依赖健康检查（旧版聚合端点） |
+| GET | `/health/live` | 进程存活 |
+| GET | `/health/ready` | 数据库/Redis/Qdrant 就绪 |
 | GET | `/version` | 版本信息 |
+| GET | `/metrics` | Prometheus 指标；设置 METRICS_TOKEN 后需 Bearer 或 `?token=` |
 
 ## 错误格式
 

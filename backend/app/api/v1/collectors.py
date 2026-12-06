@@ -22,6 +22,7 @@ from app.services.collector_service import (
     collector_catalog,
     ingest_collected,
 )
+from app.services.governance import assert_capacity
 
 router = APIRouter(prefix="/collectors", tags=["collectors"])
 
@@ -85,12 +86,17 @@ async def ingest_collect(
         workspace = await get_workspace(payload.workspace_id, db, user, "member")
     try:
         collected = await collect(payload.source_type, payload.url, payload.options)
+        if workspace is not None:
+            await assert_capacity(
+                db, workspace, extra_bytes=len(collected.text.encode("utf-8"))
+            )
         document, link, deduplicated = await ingest_collected(
             db,
             user=user,
             collected=collected,
             workspace=workspace,
             async_mode=payload.async_mode,
+            source_options=payload.options,
         )
     except CollectorError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc

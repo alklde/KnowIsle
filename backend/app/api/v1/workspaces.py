@@ -14,11 +14,13 @@ from app.db.session import get_db
 from app.schemas.schemas import (
     MemberIn,
     MemberOut,
+    UsageOut,
     WorkspaceCreate,
     WorkspaceOut,
     WorkspaceUpdate,
 )
 from app.services.audit import record_audit
+from app.services.governance import quota_summary, workspace_usage
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
@@ -101,6 +103,15 @@ async def update_workspace(
         db, user_id=user.id, action="workspace.update", target=workspace.id, detail=data
     )
     return workspace
+
+
+@router.get("/{workspace_id}/usage", response_model=UsageOut)
+async def workspace_quota(
+    workspace: Workspace = Depends(require_role("member")),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    usage = await workspace_usage(db, workspace)
+    return quota_summary(workspace, usage)
 
 
 @router.delete("/{workspace_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -9,10 +9,19 @@ from typing import Any
 @dataclass
 class ChatMessage:
     role: str
-    content: str
+    content: str | list[dict[str, Any]]
 
-    def as_dict(self) -> dict[str, str]:
+    def as_dict(self) -> dict[str, Any]:
         return {"role": self.role, "content": self.content}
+
+    def text(self) -> str:
+        if isinstance(self.content, str):
+            return self.content
+        return "\n".join(
+            str(block.get("text") or "")
+            for block in self.content
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
 
 
 @dataclass

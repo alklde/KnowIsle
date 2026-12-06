@@ -4,13 +4,19 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.logging import get_logger, setup_logging
-from app.core.metrics import metrics
+from app.core.metrics import (
+    CONTENT_TYPE_LATEST,
+    HTTP_IN_PROGRESS,
+    metrics,
+    prometheus_payload,
+)
 from app.db.init_db import ensure_admin
 from app.db.session import SessionLocal
 
@@ -44,6 +50,8 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_host_list())
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -59,11 +67,14 @@ app.include_router(api_router, prefix="/api/v1")
 async def request_logging(request: Request, call_next):
     request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
     started = time.perf_counter()
+    HTTP_IN_PROGRESS.labels(method=request.method).inc()
     try:
         response = await call_next(request)
     except Exception:
         metrics.record(request.method, request.url.path, 500, (time.perf_counter() - started) * 1000)
         raise
+    finally:
+        HTTP_IN_PROGRESS.labels(method=request.method).dec()
     elapsed_ms = (time.perf_counter() - started) * 1000
     metrics.record(request.method, request.url.path, response.status_code, elapsed_ms)
     response.headers["X-Request-ID"] = request_id
@@ -76,6 +87,20 @@ async def request_logging(request: Request, call_next):
         request_id,
     )
     return response
+
+
+if settings.metrics_enabled:
+
+    @app.get(settings.metrics_path, include_in_schema=False)
+    async def prometheus_metrics(request: Request) -> Response:
+        if settings.metrics_token:
+            supplied = request.query_params.get("token") or ""
+            authorization = request.headers.get("Authorization", "")
+            if supplied != settings.metrics_token and authorization != (
+                f"Bearer {settings.metrics_token}"
+            ):
+                return Response(status_code=status.HTTP_404_NOT_FOUND)
+        return Response(prometheus_payload(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/")

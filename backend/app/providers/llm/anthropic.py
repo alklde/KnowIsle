@@ -21,9 +21,34 @@ logger = get_logger(__name__)
 DEFAULT_BASE_URL = "https://api.anthropic.com"
 
 
+def _image_block(block: dict[str, Any]) -> dict[str, Any] | None:
+    image_url = block.get("image_url")
+    url = image_url.get("url") if isinstance(image_url, dict) else image_url
+    if not isinstance(url, str) or not url.startswith("data:"):
+        return None
+    header, _, data = url.partition(",")
+    media_type = header[5:].split(";", 1)[0] or "image/png"
+    if not data:
+        return None
+    return {
+        "type": "image",
+        "source": {"type": "base64", "media_type": media_type, "data": data},
+    }
+
+
 def _as_blocks(content: Any) -> list[dict[str, Any]]:
     if isinstance(content, list):
-        return [block for block in content if isinstance(block, dict)]
+        blocks: list[dict[str, Any]] = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "image_url":
+                converted = _image_block(block)
+                if converted:
+                    blocks.append(converted)
+            else:
+                blocks.append(block)
+        return blocks
     return [{"type": "text", "text": "" if content is None else str(content)}]
 
 

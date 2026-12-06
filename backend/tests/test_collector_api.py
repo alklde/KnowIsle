@@ -56,6 +56,9 @@ async def test_collectors_endpoints_and_ingest(
         "youtube",
         "github",
         "confluence",
+        "rss",
+        "sitemap",
+        "gitlab",
     }
 
     preview_resp = await client.post(

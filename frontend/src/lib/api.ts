@@ -7,6 +7,7 @@ import type {
   CollectPreview,
   CollectResult,
   CollectorInfo,
+  ChatImage,
   Document,
   FlowRunResult,
   Health,
@@ -23,9 +24,11 @@ import type {
   EmbedKey,
   Thread,
   TokenPair,
+  SyncConfig,
   User,
   Workspace,
   WorkspaceDocument,
+  WorkspaceUsage,
 } from "./types";
 
 const API_BASE = "/api/v1";
@@ -98,6 +101,7 @@ export interface ChatBody {
   message: string;
   mode?: string;
   attachments?: string[];
+  images?: string[];
   top_n?: number;
   use_memory?: boolean;
 }
@@ -240,6 +244,22 @@ export const api = {
     request<WorkspaceDocument>(
       `/workspaces/${workspaceId}/documents/${documentId}/status`,
     ),
+  configureSync: (documentId: string, enabled: boolean, intervalMinutes: number) =>
+    request<SyncConfig>(`/documents/${documentId}/sync`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled, interval_minutes: intervalMinutes }),
+    }),
+  runSyncNow: (documentId: string) =>
+    request<{ ok: boolean; queued: boolean }>(`/documents/${documentId}/sync/run`, {
+      method: "POST",
+    }),
+  workspaceUsage: (workspaceId: string) =>
+    request<WorkspaceUsage>(`/workspaces/${workspaceId}/usage`),
+  uploadChatImage: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<ChatImage>("/chat/uploads", { method: "POST", body: form });
+  },
 
   // threads
   listThreads: (workspaceId: string) =>
